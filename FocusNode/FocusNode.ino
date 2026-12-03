@@ -13,8 +13,7 @@
 #define CHAR_COMMAND_UUID   "6e400002-b5a3-f393-e0a9-e50e24dcca9e" // Phone -> ESP32
 
 BLECharacteristic *pNotifyChar;
-int connectedCount = 0;       // Tracks multiple connected phones
-bool focusModeActive = false;
+int connectedCount = 0;
 
 // Button debounce variables
 int lastButtonState = HIGH;
@@ -25,13 +24,17 @@ const unsigned long debounceDelay = 50;
 class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) {
     connectedCount++;
+    digitalWrite(LED_PIN, LOW); // LED ON while at least 1 phone is connected
     Serial.print("Phone connected! Total connected: ");
     Serial.println(connectedCount);
-    // Keep advertising so up to 3 phones can connect simultaneously
+    // Keep advertising so up to 3 phones can connect at any time gap
     BLEDevice::startAdvertising();
   }
   void onDisconnect(BLEServer* pServer) {
     if (connectedCount > 0) connectedCount--;
+    if (connectedCount == 0) {
+      digitalWrite(LED_PIN, HIGH); // LED OFF when no phones are connected
+    }
     Serial.print("Phone disconnected. Total connected: ");
     Serial.println(connectedCount);
     BLEDevice::startAdvertising();
@@ -54,8 +57,8 @@ class CommandCallbacks : public BLECharacteristicCallbacks {
         digitalWrite(LED_PIN, HIGH);
         delay(120);
       }
-      // Restore LED to current focus mode state
-      digitalWrite(LED_PIN, focusModeActive ? LOW : HIGH);
+      // Restore LED state
+      digitalWrite(LED_PIN, connectedCount > 0 ? LOW : HIGH);
     }
   }
 };
@@ -73,7 +76,7 @@ void setup() {
 
   BLEService *pService = pServer->createService(SERVICE_UUID);
 
-  // Characteristic 1: Sends button triggers to all connected phones
+  // Characteristic 1: Sends FOCUS_OFF trigger to all connected phones
   pNotifyChar = pService->createCharacteristic(
                   CHAR_NOTIFY_UUID,
                   BLECharacteristic::PROPERTY_READ |
@@ -95,7 +98,7 @@ void setup() {
   pAdvertising->setScanResponse(true);
   BLEDevice::startAdvertising();
 
-  Serial.println("FocusNode BLE is ready and advertising!");
+  Serial.println("FocusNode BLE ready. Waiting for phones...");
 }
 
 void loop() {
@@ -110,22 +113,21 @@ void loop() {
     if (reading != stableState) {
       stableState = reading;
 
-      // Trigger when Arcade Button is pressed (LOW)
-      if (stableState == LOW) {
-        focusModeActive = !focusModeActive;
-        digitalWrite(LED_PIN, focusModeActive ? LOW : HIGH);
-
-        String statusMsg = focusModeActive ? "FOCUS_ON" : "FOCUS_OFF";
-        Serial.println("Button Pressed -> " + statusMsg);
-
-        if (connectedCount > 0) {
-          pNotifyChar->setValue(statusMsg.c_str());
-          pNotifyChar->notify();
-        }
+      // Arcade Button pressed -> Unlock MacroDroid & Disconnect all phones
+      if (stableState == LOW && connectedCount > 0) {
+        Serial.println("Button Pressed -> Sending FOCUS_OFF and disconnecting...");
+        
+        pNotifyChar->setValue("FOCUS_OFF");
+        pNotifyChar->notify();      // Tells MacroDroid to set Focus_Locked = False
+        
+        digitalWrite(LED_PIN, HIGH); // Turn LED OFF
+        delay(300);                  // Give phones time to receive FOCUS_OFF
+        ESP.restart();               // Cleanly drop all BLE connections and re-advertise
       }
     }
   }
 
   lastButtonState = reading;
 }
+
 
