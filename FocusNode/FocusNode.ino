@@ -13,38 +13,28 @@
 #define CHAR_COMMAND_UUID   "6e400002-b5a3-f393-e0a9-e50e24dcca9e" // Phone -> ESP32
 
 BLECharacteristic *pNotifyChar;
-volatile bool deviceConnected = false;
+int connectedCount = 0;       // Tracks multiple connected phones
 bool focusModeActive = false;
-
-// Safe re-advertising flags
-volatile bool shouldRestartAdv = false;
-unsigned long disconnectTime = 0;
-
-// Non-blocking LED alert variables
-volatile bool alertPending = false;
-bool alertActive = false;
-int blinkTogglesRemaining = 0;
-unsigned long lastBlinkTime = 0;
-const unsigned long blinkInterval = 120; // ms
 
 // Button debounce variables
 int lastButtonState = HIGH;
-int stableButtonState = HIGH;
 unsigned long lastDebounceTime = 0;
 const unsigned long debounceDelay = 50;
 
-// Handle Phone Connection / Disconnection
+// Handle Multiple Phone Connections / Disconnections
 class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) {
-    deviceConnected = true;
-    shouldRestartAdv = false;
-    Serial.println("Phone connected to FocusNode!");
+    connectedCount++;
+    Serial.print("Phone connected! Total connected: ");
+    Serial.println(connectedCount);
+    // Keep advertising so up to 3 phones can connect simultaneously
+    BLEDevice::startAdvertising();
   }
   void onDisconnect(BLEServer* pServer) {
-    deviceConnected = false;
-    shouldRestartAdv = true;
-    disconnectTime = millis();
-    Serial.println("Phone disconnected. Scheduling re-advertising...");
+    if (connectedCount > 0) connectedCount--;
+    Serial.print("Phone disconnected. Total connected: ");
+    Serial.println(connectedCount);
+    BLEDevice::startAdvertising();
   }
 };
 
@@ -57,7 +47,15 @@ class CommandCallbacks : public BLECharacteristicCallbacks {
     Serial.println(cmd);
 
     if (cmd == "CALL" || cmd == "SMS") {
-      alertPending = true; // Handled non-blockingly in loop()
+      // Rapid blink alert on the LED
+      for (int i = 0; i < 6; i++) {
+        digitalWrite(LED_PIN, LOW);
+        delay(120);
+        digitalWrite(LED_PIN, HIGH);
+        delay(120);
+      }
+      // Restore LED to current focus mode state
+      digitalWrite(LED_PIN, focusModeActive ? LOW : HIGH);
     }
   }
 };
@@ -75,7 +73,7 @@ void setup() {
 
   BLEService *pService = pServer->createService(SERVICE_UUID);
 
-  // Characteristic 1: Sends button triggers to phone
+  // Characteristic 1: Sends button triggers to all connected phones
   pNotifyChar = pService->createCharacteristic(
                   CHAR_NOTIFY_UUID,
                   BLECharacteristic::PROPERTY_READ |
@@ -101,62 +99,26 @@ void setup() {
 }
 
 void loop() {
-  unsigned long now = millis();
-
-  // 1. Safely restart BLE advertising 300ms after disconnect
-  if (shouldRestartAdv && (now - disconnectTime >= 300)) {
-    shouldRestartAdv = false;
-    BLEDevice::startAdvertising();
-    Serial.println("Advertising restarted.");
-  }
-
-  // 2. Start LED alert if triggered by phone
-  if (alertPending) {
-    alertPending = false;
-    alertActive = true;
-    blinkTogglesRemaining = 12; // 6 full ON/OFF blinks
-    lastBlinkTime = now;
-    digitalWrite(LED_PIN, LOW); // Start alert with LED ON
-  }
-
-  // 3. Handle non-blocking LED blink
-  if (alertActive && (now - lastBlinkTime >= blinkInterval)) {
-    lastBlinkTime = now;
-    blinkTogglesRemaining--;
-
-    if (blinkTogglesRemaining > 0) {
-      digitalWrite(LED_PIN, !digitalRead(LED_PIN));
-    } else {
-      alertActive = false;
-      // Restore LED to current focus mode state
-      digitalWrite(LED_PIN, focusModeActive ? LOW : HIGH);
-    }
-  }
-
-  // 4. Button debounce and Focus Mode toggle
   int reading = digitalRead(BUTTON_PIN);
 
   if (reading != lastButtonState) {
-    lastDebounceTime = now;
+    lastDebounceTime = millis();
   }
 
-  if ((now - lastDebounceTime) > debounceDelay) {
-    if (reading != stableButtonState) {
-      stableButtonState = reading;
+  if ((millis() - lastDebounceTime) > debounceDelay) {
+    static int stableState = HIGH;
+    if (reading != stableState) {
+      stableState = reading;
 
       // Trigger when Arcade Button is pressed (LOW)
-      if (stableButtonState == LOW) {
+      if (stableState == LOW) {
         focusModeActive = !focusModeActive;
-
-        // Update LED immediately if an alert isn't currently blinking
-        if (!alertActive) {
-          digitalWrite(LED_PIN, focusModeActive ? LOW : HIGH);
-        }
+        digitalWrite(LED_PIN, focusModeActive ? LOW : HIGH);
 
         String statusMsg = focusModeActive ? "FOCUS_ON" : "FOCUS_OFF";
         Serial.println("Button Pressed -> " + statusMsg);
 
-        if (deviceConnected) {
+        if (connectedCount > 0) {
           pNotifyChar->setValue(statusMsg.c_str());
           pNotifyChar->notify();
         }
@@ -166,3 +128,4 @@ void loop() {
 
   lastButtonState = reading;
 }
+
