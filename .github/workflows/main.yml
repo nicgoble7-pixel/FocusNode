@@ -16,11 +16,12 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
           echo "$PWD/bin" >> $GITHUB_PATH
 
-          - name: Install BLE HID Libraries
-  run: |
-    arduino-cli lib install "NimBLE-Arduino"
-    arduino-cli config set library.enable_unsafe_install true
-    arduino-cli lib install --git-url https://github.com/pr4u4t/ESP32C3-BLE-Keyboard.git
+      - name: Install BLE HID Libraries
+        run: |
+          arduino-cli config set library.enable_unsafe_install true
+          arduino-cli lib install "NimBLE-Arduino@1.4.3"
+          arduino-cli lib install --git-url https://github.com/pr4u4t/ESP32C3-BLE-Keyboard.git
+          
 
 
       - name: Install ESP32 Board Core
